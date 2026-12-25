@@ -115,6 +115,8 @@ define('CALDAV_SERVER', $calendar['host']);
 define('CALDAV_PORT', (string) ($calendar['port'] ?? ($calendar['scheme'] === 'https' ? 443 : 80)));
 define('CALDAV_PATH', rtrim($calendar['path'] ?? '', '/') . '/%u/');
 define('CALDAV_PERSONAL', $fromEnvironment('CALENDAR_NAME', 'default'));
+// Only that one. What a phone makes always goes there, and Apple Calendar adds an empty to-do list beside it.
+define('CALDAV_PATH_INCLUDE', '*/' . CALDAV_PERSONAL . '/');
 define('CALDAV_SUPPORTS_SYNC', true);
 define('CALDAV_MAX_SYNC_PERIOD', 2147483647);
 define('CALDAV_TASKS', false);
