@@ -349,7 +349,13 @@ class BackendCalDAV extends BackendDiff {
                 $value = $event->GetPValue($name);
                 return $value ? TimezoneUtil::MakeUTCDate($value, TimezoneUtil::GetPhpSupportedTimezone($event->GetPParamValue($name, "TZID"))) : "";
             };
-            return $utc("DTSTART") . "/" . $utc("DTEND") . "/" . preg_replace('/;INTERVAL=1(?=;|$)/', "", $event->GetPValue("RRULE") ?: "");
+            $start = $utc("DTSTART");
+            $end = $utc("DTEND");
+            // Other apps may store how long it takes instead of when it ends.
+            if (!$end && $start && preg_match('/^P(?=[\dT])(\d+W|(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+S)?)?)$/', $event->GetPValue("DURATION") ?: "")) {
+                $end = date_create("@" . $start)->add(new DateInterval($event->GetPValue("DURATION")))->getTimestamp();
+            }
+            return $start . "/" . $end . "/" . preg_replace('/;INTERVAL=1(?=;|$)/', "", $event->GetPValue("RRULE") ?: "");
         };
         $day = function($event) {
             $value = $event->GetPValue("RECURRENCE-ID");

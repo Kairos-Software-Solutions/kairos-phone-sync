@@ -841,21 +841,16 @@ class ZPush {
         print <<<END
         <html>
         <header>
-        <title>Z-Push ActiveSync</title>
+        <title>Kairos Phone Sync</title>
         </header>
         <body>
         <font face="verdana">
-        <h2>Z-Push - Open Source ActiveSync</h2>
+        <h2>Kairos Phone Sync</h2>
         $message $additionalMessage
         <br><br>
-        More information about Z-Push can be found at:<br>
-        <a href="http://z-push.org/">Z-Push homepage</a><br>
-        <a href="https://z-push.org/download/">Z-Push download page</a><br>
-        <a href="https://github.com/Z-Hub/Z-Push/issues">Z-Push Bugtracker</a><br>
-        <a href="https://github.com/Z-Hub/Z-Push/wiki">Z-Push Wiki</a> and <a href="https://github.com/Z-Hub/Z-Push/wiki/Roadmap">Roadmap</a><br>
-        <br>
-        All modifications to this sourcecode must be published and returned to the community.<br>
-        Please see <a href="http://www.gnu.org/licenses/agpl-3.0.html">AGPLv3 License</a> for details.<br>
+        Based on <a href="https://github.com/Z-Hub/Z-Push">Z-Push&reg;</a>, and not made or endorsed by its authors.<br>
+        The code that runs here, changes included: <a href="https://github.com/Kairos-Software-Solutions/kairos-phone-sync">kairos-phone-sync</a>,
+        under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU Affero General Public License, version 3</a>.<br>
         </font face="verdana">
         </body>
         </html>

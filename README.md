@@ -1,7 +1,55 @@
-# Z-Push
-Z-Push is an open-source application to synchronize ActiveSync compatible devices such as mobile phones, tablets and Outlook 2013 and above. With a history of almost 10 years of successful synchronization with multiple backends Z-Push is the leading open source push synchronization.
+# Kairos Phone Sync
 
-Z-Push can be easily installed using our package repositories, see the [install instructions](https://github.com/Z-Hub/Z-Push/wiki/Installation) for more information.
+Gives phones their email and calendar through one Exchange ActiveSync account, the kind every Android
+phone and iPhone already knows how to add. Email comes from an IMAP server and events from a CalDAV
+server. Kairos runs it for Kairos Mail.
 
-# Contributing
-Please see the [CONTRIBUTING](CONTRIBUTING.md) file for contribution information.
+It is based on **Z-Push®**, from the [Z-Hub project](https://github.com/Z-Hub/Z-Push), and starts from
+its commit `d2da6ff6`. The authors of Z-Push didn't make this version and don't endorse it. For
+anything other than this version, please go to them.
+
+## What is different
+
+Each change is a commit after `d2da6ff6`: `git log -p d2da6ff6..`. In the code, `Kairos:` marks why.
+
+- A new email ends the phone's wait at once.
+- Syncing an email never changes the calendar, because anyone can send a forged cancellation. The
+  person's own answer to an invitation does.
+- The calendar server sends invitations and answers. The phone's copy of the same email isn't sent.
+- An edit on a phone keeps the answers guests already gave.
+- Phones are offered ActiveSync up to 14.1. On 16 one changed day of a repeating event got lost.
+- A server that is down no longer looks like a wrong password.
+- No rules for people's phones and no way to erase one. The admin tools aren't in the image.
+- The log has one line for each request: who, which command, the result and how long it took. It never
+  has anything from an email or event.
+
+There are no contacts, tasks or notes.
+
+## Running it
+
+    docker build -f docker/Dockerfile -t kairos-phone-sync .
+
+It listens on port 9000 and answers only `/Microsoft-Server-ActiveSync`. Put something in front of it
+that does HTTPS and lets a request wait for 30 minutes.
+
+| Variable | |
+| --- | --- |
+| `MAIL_SERVER` | The mail server's name, as on its certificate. Needed |
+| `CALENDAR_SERVER` | Where the calendars are, such as `https://calendar.example.com/dav/calendars`. A person's own are under `/address/`. Needed |
+| `CALENDAR_NAME` | The name of the main calendar. `default` |
+| `MAIL_READ_PORT`, `MAIL_SEND_PORT` | `993` and `465`, always with TLS |
+| `CLIENT_ADDRESS_HEADER` | The header in which the proxy says who is connecting, such as `X-Real-IP` |
+| `TIME_ZONE` | `UTC` |
+
+People sign in with their address and password, which must be the same for both servers. Every mailbox
+needs the folders Sent, Drafts and Trash.
+
+`/state` holds what each phone already has. If you restore the calendars from a backup, empty it, or
+phones miss changes without saying so.
+
+## Licence
+
+GNU Affero General Public License, version 3: see [LICENSE](LICENSE). If you change it and let people
+use your version over a network, offer them its code. "Z-Push" is a trademark with
+[rules of its own](TRADEMARKS). The image also holds two files of
+[AWL](https://gitlab.com/davical-project/awl), under the LGPL version 3 or later.

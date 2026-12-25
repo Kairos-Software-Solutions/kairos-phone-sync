@@ -2070,8 +2070,9 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         unset($mobj);
 
         $body_part = null;
-        if(isset($message->parts)) {
-            $mparts = $message->parts;
+        // Kairos: an email can also be the invitation and nothing else.
+        $mparts = isset($message->parts) ? $message->parts : array($message);
+        if (count($mparts) > 0) {
             for ($i=0; $i < count($mparts); $i++) {
                 $part = $mparts[$i];
                 //recursively add parts

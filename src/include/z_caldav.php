@@ -133,6 +133,15 @@ class CalDAVClient {
 
 
 	/**
+	 * Kairos: the HTTP code of the last answer, 0 when there was none.
+	 *
+	 * @return int
+	 */
+	public function GetHttpResponseCode() {
+		return $this->httpResponseCode;
+	}
+
+	/**
 	 * Checks if the CalDAV server is reachable
 	 *
 	 * @return  boolean
