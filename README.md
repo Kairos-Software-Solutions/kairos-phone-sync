@@ -21,6 +21,11 @@ Each change is a commit after `d2da6ff6`: `git log -p d2da6ff6..`. In the code, 
 - An email to many people keeps its DKIM signature: no line is longer than 998 characters.
 - A server that is down no longer looks like a wrong password.
 - No rules for people's phones and no way to erase one. The admin tools aren't in the image.
+- A phone belongs to the person who signs in, whatever user the request names. Every command needs a
+  password.
+- One person can have 10 requests at once and 20 phones. The oldest phone is forgotten after that.
+- An email too large or too complicated to work with arrives as a short one that says so. The limits
+  are at the top of `mimeDecode.php`.
 - The log has one line for each request: who, which command, the result and how long it took. It never
   has anything from an email or event.
 
@@ -44,8 +49,7 @@ that does HTTPS and lets a request wait for 30 minutes.
 
 People sign in with their address and password, which must be the same for both servers. The calendar
 server is asked first, so it is the place to slow down guessing: phones are told to wait when it
-answers 503. Every mailbox
-needs the folders Sent, Drafts and Trash.
+answers 503. Every mailbox needs the folders Sent, Drafts and Trash.
 
 `/state` holds what each phone already has. If you restore the calendars from a backup, empty it, or
 phones miss changes without saying so.

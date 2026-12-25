@@ -102,6 +102,10 @@
  * @version    Release: @package_version@
  * @link       http://pear.php.net/package/Mail_mime
  */
+class EmailTooComplicatedException extends Exception
+{
+}
+
 class Mail_mimeDecode
 {
     /**
@@ -170,6 +174,20 @@ class Mail_mimeDecode
      * @access private
      */
     var $_rfc822_bodies;
+
+    /**
+     * Kairos: how deep in the email this is, and what the email has taken until here.
+     */
+    var $_level = 0;
+    static private $_copied = 0;
+    static private $_pieces = 0;
+    static private $_text = 0;
+
+    const MOST_LEVELS = 10;
+    const MOST_COPIED = 100000000;
+    const MOST_PIECES = 2000;
+    // Text can become three times as large in UTF-8. Files don't change.
+    const MOST_TEXT = 20000000;
 
     /**
      * Constructor.
@@ -248,6 +266,9 @@ class Mail_mimeDecode
                 $this->_decode_headers = strtolower($this->_decode_headers);
             }
 
+            if ($this->_level === 0) {
+                self::$_copied = self::$_pieces = self::$_text = 0;
+            }
             $structure = $this->_decode($this->_header, $this->_body);
             if ($structure === false) {
                 $structure = $this->raiseError($this->_error);
@@ -269,6 +290,12 @@ class Mail_mimeDecode
      */
     function _decode($headers, $body, $default_ctype = 'text/plain')
     {
+        // Kairos: each level holds another copy of everything in it. Anyone can send an email that would need more
+        // memory than there is, and the phone would then ask for it again forever.
+        self::$_copied += strlen($body);
+        if ($this->_level > self::MOST_LEVELS || self::$_copied > self::MOST_COPIED || ++self::$_pieces > self::MOST_PIECES) {
+            throw new EmailTooComplicatedException();
+        }
         $return = new stdClass;
         $return->headers = array();
         $headers = $this->_parseHeaders($headers);
@@ -348,6 +375,13 @@ class Mail_mimeDecode
             }
         }
 
+        if (!isset($content_type) || isset($return->ctype_parameters['charset']) || in_array(strtolower($content_type['value']), array('text/plain', 'text/html'))) {
+            self::$_text += strlen($body);
+            if (self::$_text > self::MOST_TEXT) {
+                throw new EmailTooComplicatedException();
+            }
+        }
+
         if (isset($content_type)) {
             switch (strtolower($content_type['value'])) {
                 case 'text/plain':
@@ -378,7 +412,10 @@ class Mail_mimeDecode
                     $parts = $this->_boundarySplit($body, $content_type['other']['boundary'], strtolower($content_type['value']) === 'multipart/signed');
                     for ($i = 0; $i < count($parts); $i++) {
                         list($part_header, $part_body) = $this->_splitBodyHeader($parts[$i]);
+                        $parts[$i] = null;
+                        $this->_level++;
                         $part = $this->_decode($part_header, $part_body, $default_ctype);
+                        $this->_level--;
                         if($part === false)
                             $part = $this->raiseError($this->_error);
                         $return->parts[] = $part;
@@ -394,6 +431,7 @@ class Mail_mimeDecode
                     }
 
                     $obj = new Mail_mimeDecode($body);
+                    $obj->_level = $this->_level + 1;
                     $return->parts[] = $obj->decode(array('include_bodies' => $this->_include_bodies,
                                                           'decode_bodies'  => $this->_decode_bodies,
                                                           'decode_headers' => $this->_decode_headers));

@@ -184,6 +184,7 @@ class DeviceManager {
                 if ($this->device->IsNewDevice() && RequestProcessor::isUserAuthenticated()) {
                     ZLog::Write(LOGLEVEL_INFO, sprintf("Linking device ID '%s' to user '%s'", $this->devid, $this->device->GetDeviceUser()));
                     $this->statemachine->LinkUserDevice($this->device->GetDeviceUser(), $this->devid);
+                    $this->forgetOldDevices();
                 }
 
                 if (RequestProcessor::isUserAuthenticated() || $this->device->GetForceSave() ) {
@@ -207,6 +208,31 @@ class DeviceManager {
             $this->loopdetection->ProcessLoopDetectionTerminate();
 
         return true;
+    }
+
+    /**
+     * Kairos: keeps the 20 phones a person used last. An app that is installed again counts as a new phone.
+     *
+     * @access private
+     * @return
+     */
+    private function forgetOldDevices() {
+        $used = array();
+        foreach (array_map("strval", $this->statemachine->GetAllDevices($this->device->GetDeviceUser())) as $devid) {
+            if ($devid === $this->devid) {
+                continue;
+            }
+            try {
+                $used[$devid] = $this->statemachine->GetState($devid, IStateMachine::DEVICEDATA)->devices[$this->device->GetDeviceUser()]->GetLastupdatetime();
+            }
+            catch (StateNotFoundException $e) {
+                $this->statemachine->UnLinkUserDevice($this->device->GetDeviceUser(), $devid);
+            }
+        }
+        arsort($used);
+        foreach (array_slice(array_keys($used), 19) as $devid) {
+            ZPushAdmin::RemoveDevice($this->device->GetDeviceUser(), (string) $devid);
+        }
     }
 
     /**

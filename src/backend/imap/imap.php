@@ -228,9 +228,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             else {
                 $this->imap_reopen_folder($parent);
                 $sourceMail = @imap_fetchheader($this->mbox, $sm->source->itemid, FT_UID) . @imap_body($this->mbox, $sm->source->itemid, FT_PEEK | FT_UID);
-                $mobj = new Mail_mimeDecode($sourceMail);
-                $sourceMessage = $mobj->decode(array('decode_headers' => false, 'decode_bodies' => true, 'include_bodies' => true, 'rfc_822bodies' => true, 'charset' => 'utf-8'));
-                unset($mobj);
+                $sourceMessage = $this->decodeStoredMail($sourceMail, false);
                 //We will need $sourceMail if the message is forwarded and not inlined
 
                 // If it's a reply, we mark the original message as answered
@@ -570,10 +568,8 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             throw new StatusException(sprintf("BackendIMAP->GetAttachmentData('%s'): Error, message not found, maybe was moved", $attname), SYNC_ITEMOPERATIONSSTATUS_INVALIDATT);
         }
 
-        $mobj = new Mail_mimeDecode($mail);
+        $message = $this->decodeStoredMail($mail);
         unset($mail);
-        $message = $mobj->decode(array('decode_headers' => 'utf-8', 'decode_bodies' => true, 'include_bodies' => true, 'rfc_822bodies' => true, 'charset' => 'utf-8'));
-        unset($mobj);
 
         if (!isset($message->parts)) {
             throw new StatusException(sprintf("BackendIMAP->GetAttachmentData('%s'): Error, message without parts. Requesting part key: '%d'", $attname, $part), SYNC_ITEMOPERATIONSSTATUS_INVALIDATT);
@@ -1301,9 +1297,7 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
                 }
             }
 
-            $mobj = new Mail_mimeDecode($mail);
-            $message = $mobj->decode(array('decode_headers' => 'utf-8', 'decode_bodies' => true, 'include_bodies' => true, 'rfc_822bodies' => true, 'charset' => 'utf-8'));
-            unset($mobj);
+            $message = $this->decodeStoredMail($mail);
 
             Utils::CheckAndFixEncodingInHeaders($mail, $message);
 
@@ -2042,6 +2036,32 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
 
 
     /**
+     * Kairos: an email from the mailbox, which anyone may have sent. One that would take too much memory
+     * becomes a short one that says so.
+     *
+     * @param string        $mail       the email, replaced when it was too much
+     * @param string|bool   $headers    character set for the headers, or false to leave them encoded
+     *
+     * @access private
+     * @return object
+     */
+    private function decodeStoredMail(&$mail, $headers = 'utf-8') {
+        $how = array('decode_headers' => $headers, 'decode_bodies' => true, 'include_bodies' => true, 'rfc_822bodies' => true, 'charset' => 'utf-8');
+        try {
+            return (new Mail_mimeDecode($mail))->decode($how);
+        }
+        catch (EmailTooComplicatedException $e) {
+            ZLog::Write(LOGLEVEL_WARN, "BackendIMAP->decodeStoredMail(): An email was too much to show");
+            $top = substr($mail, 0, 100000);
+            $top = preg_split('/\r?\n\r?\n/', $top, 2)[0];
+            preg_match_all('/^(?:From|To|Cc|Subject|Date|Message-ID|In-Reply-To|References):.*(?:\r?\n[ \t].*)*/mi', $top, $kept);
+            $mail = implode("\r\n", array_map('rtrim', $kept[0])) . "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+                . "This email is too large or too complicated to show here. Open it in webmail to read it.\r\n";
+            return (new Mail_mimeDecode($mail))->decode($how);
+        }
+    }
+
+    /**
      * Processes a response to a meeting request.
      *
      * @param string        $requestid      id of the object containing the request
@@ -2064,10 +2084,8 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         }
 
         // Get the original calendar request, so we don't need to create it from scratch
-        $mobj = new Mail_mimeDecode($mail);
+        $message = $this->decodeStoredMail($mail);
         unset($mail);
-        $message = $mobj->decode(array('decode_headers' => 'utf-8', 'decode_bodies' => true, 'include_bodies' => true, 'rfc_822bodies' => true, 'charset' => 'utf-8'));
-        unset($mobj);
 
         $body_part = null;
         // Kairos: an email can also be the invitation and nothing else.

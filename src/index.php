@@ -209,9 +209,8 @@ include_once(ZPUSH_CONFIG);
         // the device will give its own (useless) error message.
         else if (!($ex instanceof ZPushException) || $ex->showLegalNotice()) {
             $cmdinfo = (Request::GetCommand())? sprintf(" processing command <i>%s</i>", Request::GetCommand()): "";
-            $extrace = $ex->getTrace();
-            $trace = (!empty($extrace))? "\n\nTrace:\n". print_r($extrace,1):"";
-            ZPush::PrintZPushLegal($exclass . $cmdinfo, sprintf('<pre>%s</pre>',$ex->getMessage() . $trace));
+            // Kairos: without the trace, which can hold a password.
+            ZPush::PrintZPushLegal($exclass . $cmdinfo, sprintf('<pre>%s</pre>', htmlspecialchars($ex->getMessage())));
         }
 
         // Announce exception to process loop detection

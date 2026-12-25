@@ -187,6 +187,18 @@ class Request {
             self::$authPassword = (isset($_SERVER['PHP_AUTH_PW']))?$_SERVER['PHP_AUTH_PW'] : "";
         }
 
+        // Kairos: what is kept for a phone belongs to who signs in, whatever user and device the request names. So
+        // nobody can reach what somebody else's phone has by naming it.
+        if (isset(self::$authUserString)) {
+            self::$getUser = strtolower(self::$authUserString);
+            if (isset(self::$devid) && self::$devid !== "" && self::$devid !== "validate") {
+                self::$devid = substr(hash("sha256", self::$getUser . "\0" . self::$devid), 0, 32);
+            }
+        }
+        if (isset(self::$devtype)) {
+            self::$devtype = substr(self::$devtype, 0, 64);
+        }
+
         // process impersonation
         self::$authUser = self::$authUserString; // auth will fail when impersonating & KOE_CAPABILITY_IMPERSONATE is disabled
 

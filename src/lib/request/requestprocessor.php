@@ -37,6 +37,7 @@ abstract class RequestProcessor {
     static protected $decoder;
     static protected $encoder;
     static protected $userIsAuthenticated;
+    static private $turn;
     static protected $specialHeaders;
     static protected $waitTime = 0;
 
@@ -70,6 +71,29 @@ abstract class RequestProcessor {
 
         // mark this request as "authenticated"
         self::$userIsAuthenticated = true;
+        self::takeTurn(strtolower(Request::GetAuthUser()));
+    }
+
+    /**
+     * Kairos: a phone holds one request while it waits for news and makes a few short ones. Without a limit, one
+     * person's password could keep the whole server busy.
+     *
+     * @param string $user
+     *
+     * @access private
+     * @return
+     * @throws ServiceUnavailableException
+     */
+    static private function takeTurn($user) {
+        for ($n = 0; $n < 10; $n++) {
+            $turn = fopen(sys_get_temp_dir() . "/turn-" . hash("sha256", $user) . "-" . $n, "c");
+            // Let go by itself when the request ends, however it ends.
+            if ($turn && flock($turn, LOCK_EX | LOCK_NB)) {
+                self::$turn = $turn;
+                return;
+            }
+        }
+        throw new ServiceUnavailableException("Too many requests at once for one person");
     }
 
     /**
