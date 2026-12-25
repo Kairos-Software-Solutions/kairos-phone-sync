@@ -18,6 +18,7 @@ Each change is a commit after `d2da6ff6`: `git log -p d2da6ff6..`. In the code, 
 - The calendar server sends invitations and answers. The phone's copy of the same email isn't sent.
 - An edit on a phone keeps the answers guests already gave.
 - Phones are offered ActiveSync up to 14.1. On 16 one changed day of a repeating event got lost.
+- An email to many people keeps its DKIM signature: no line is longer than 998 characters.
 - A server that is down no longer looks like a wrong password.
 - No rules for people's phones and no way to erase one. The admin tools aren't in the image.
 - The log has one line for each request: who, which command, the result and how long it took. It never

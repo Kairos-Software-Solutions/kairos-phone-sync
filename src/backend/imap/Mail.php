@@ -238,7 +238,23 @@ class Mail
             }
         }
 
-        return array($from, join($this->sep, $lines));
+        return array($from, self::foldLongLines(join($this->sep, $lines), $this->sep));
+    }
+
+    /**
+     * Kairos: mail servers break lines over 998 characters themselves, after signing, and then the
+     * DKIM signature no longer fits. An email to 25 people is enough.
+     */
+    private static function foldLongLines($headers, $sep)
+    {
+        $lines = preg_split('/\r?\n/', $headers);
+        foreach ($lines as $i => $line) {
+            if (strlen($line) > 900) {
+                // Not at the first character: a continued line starts with a space, and would become empty.
+                $lines[$i] = $line[0] . wordwrap(substr($line, 1), 76, $sep . ' ');
+            }
+        }
+        return join($sep, $lines);
     }
 
     /**
