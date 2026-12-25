@@ -614,6 +614,8 @@ class iCalComponent {
   * @param string $condition_value Change the parameter_value only if the property_value is equals to condition_value
   */
   function SetCPParameterValue( $component_type, $property_name, $parameter_name, $value, $condition_value = null ) {
+    // Kairos: without this, Render() returns the text from before the change.
+    if ( isset($this->rendered) ) unset($this->rendered);
     for ( $j = 0; $j < count($this->components); $j++ ) {
       if ( $this->components[$j]->GetType() == $component_type ) {
         for ( $i = 0; $i < count($this->components[$j]->properties); $i++ ) {

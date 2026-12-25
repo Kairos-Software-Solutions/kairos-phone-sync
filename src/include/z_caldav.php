@@ -138,12 +138,13 @@ class CalDAVClient {
 	 * @return  boolean
 	 */
 	public function CheckConnection() {
-		$result = $this->DoRequest($this->url, 'OPTIONS');
+		// Kairos: OPTIONS is answered without looking at the password, and 401 is a wrong one.
+		$this->SetDepth(0);
+		$result = $this->DoRequest($this->url, 'PROPFIND');
 
 		switch ($this->httpResponseCode) {
 			case 200:
 			case 207:
-			case 401:
 				$status = true;
 				break;
 			default:
@@ -260,6 +261,8 @@ class CalDAVClient {
 		$url = rtrim($this->server, '/') . '/' . ltrim($url, '/');
 
 		curl_setopt($this->curl, CURLOPT_URL, $url);
+		// Kairos: with only the name HEAD, curl waits for a body that never comes.
+		curl_setopt($this->curl, CURLOPT_NOBODY, $method === 'HEAD');
 		curl_setopt($this->curl, CURLOPT_CUSTOMREQUEST, $method);
 		curl_setopt($this->curl, CURLOPT_CONNECTTIMEOUT, 30); // 30 seconds it's already too big
 
