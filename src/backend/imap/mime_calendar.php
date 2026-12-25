@@ -23,103 +23,124 @@
 * Consult LICENSE file for details
 ************************************************/
 
-function create_calendar_dav($data) {
-    ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->create_calendar_dav(): Creating calendar event");
+/**
+ * Kairos: only the person's own answer may change their calendar. Reading or syncing an
+ * email never does, because Z-Push can't tell a genuine cancellation or reply from a forged one.
+ * The calendar app applies genuine ones after the mail server's sender checks.
+ */
+function save_answered_meeting($data, $uid, $emailaddress, $partstat) {
+    $caldav = new BackendCalDAV();
+    if (!$caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
+        ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->save_answered_meeting(): Error connecting with BackendCalDAV");
+        return false;
+    }
+    $events = $uid === false ? array() : $caldav->FindCalendar($uid);
+    if (count($events) == 1) {
+        // Already in the calendar (a colleague's invitation): change this person's answer, nothing else.
+        $ical = new iCalComponent();
+        $ical->ParseFrom($events[0]["data"]);
+        $ical->SetCPParameterValue("VEVENT", "ATTENDEE", "PARTSTAT", $partstat, sprintf("MAILTO:%s", $emailaddress));
+        $etag = $caldav->CreateUpdateCalendar($ical->Render(), $events[0]["href"], $events[0]["etag"]);
+    }
+    elseif ($partstat != "DECLINED") {
+        $etag = $caldav->CreateUpdateCalendar($data);
+    }
+    else {
+        $etag = true;
+    }
+    $caldav->Logoff();
+    return $etag;
+}
 
-    if (defined('IMAP_MEETING_USE_CALDAV') && IMAP_MEETING_USE_CALDAV) {
+/**
+ * Kairos: ActiveSync carries an event's id in this wrapper (MS-ASEMAIL GlobalObjId). Sent bare,
+ * the phone scrambles it, and its answer no longer matches the organiser's event.
+ */
+function globalobjid_from_uid($uid) {
+    $data = "vCal-Uid" . pack("V", 1) . $uid . "\0";
+    return base64_encode(hex2bin("040000008200E00074C5B7101A82E008") . str_repeat("\0", 20) . pack("V", strlen($data)) . $data);
+}
+
+/**
+ * Kairos: phones email their own answer as well. When the event is in this person's calendar, the
+ * calendar server is the one that answers, so note the answer there and don't send the phone's email.
+ * Returns true when the calendar has dealt with it.
+ */
+function calendar_answers_for_phone($mime, $emailaddress) {
+    if (stripos($mime, "text/calendar") === false) {
+        return false;
+    }
+    $mobj = new Mail_mimeDecode($mime);
+    $parts = array($mobj->decode(array('decode_headers' => 'utf-8', 'decode_bodies' => true, 'include_bodies' => true, 'charset' => 'utf-8')));
+    for ($i = 0; $i < count($parts); $i++) {
+        if (isset($parts[$i]->parts)) {
+            foreach ($parts[$i]->parts as $sub)
+                $parts[] = $sub;
+        }
+        if (!is_calendar($parts[$i])) {
+            continue;
+        }
+        $ical = new iCalComponent();
+        $ical->ParseFrom($parts[$i]->body);
+        $method = $ical->GetPropertiesByPath("VCALENDAR/METHOD");
+        if (count($method) == 1 && in_array(strtoupper($method[0]->Value()), array("REQUEST", "CANCEL"))) {
+            return phone_invites_own_guests($ical, $parts[0]->headers, $emailaddress);
+        }
+        $uid = $ical->GetPropertiesByPath("VEVENT/UID");
+        $partstat = meeting_answer($ical, $emailaddress);
+        if (count($method) != 1 || strtoupper($method[0]->Value()) != "REPLY" || count($uid) != 1 || $partstat === false) {
+            return false;
+        }
+        // An answer for one day of a repeating event would change every day here, so let the phone send it.
+        if (count($ical->GetPropertiesByPath("VEVENT/RECURRENCE-ID")) > 0) {
+            return false;
+        }
         $caldav = new BackendCalDAV();
-        if ($caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
-            $etag = $caldav->CreateUpdateCalendar($data);
-            ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->create_calendar_dav(): Calendar created with etag '%s' and data <%s>", $etag, $data));
-            $caldav->Logoff();
+        if (!$caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
+            return false;
         }
-        else {
-            ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->create_calendar_dav(): Error connecting with BackendCalDAV");
+        $events = $caldav->FindCalendar($uid[0]->Value());
+        $caldav->Logoff();
+        if (count($events) != 1) {
+            return false;
         }
+        $saved = new iCalComponent();
+        $saved->ParseFrom($events[0]["data"]);
+        return meeting_answer($saved, $emailaddress) === $partstat
+            || (bool) save_answered_meeting("", $uid[0]->Value(), $emailaddress, $partstat);
     }
+    return false;
 }
 
-function delete_calendar_dav($uid) {
-    ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->delete_calendar_dav('%s'): Deleting calendar event", $uid));
-
-    if ($uid === false) {
-        ZLog::Write(LOGLEVEL_WARN, "BackendIMAP->delete_calendar_dav(): UID not found; report the full calendar object to developers");
+/**
+ * Kairos: up to version 14.1 phones also email invitations, updates and cancellations for the person's
+ * own events. The calendar server sends those. Forwarding one to somebody else still works.
+ */
+function phone_invites_own_guests($ical, $headers, $emailaddress) {
+    $organizer = $ical->GetPropertiesByPath("VEVENT/ORGANIZER");
+    if (count($organizer) == 0 || strcasecmp($organizer[0]->Value(), "mailto:" . $emailaddress) != 0) {
+        return false;
     }
-    else {
-        if (defined('IMAP_MEETING_USE_CALDAV') && IMAP_MEETING_USE_CALDAV) {
-            $caldav = new BackendCalDAV();
-            if ($caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
-                $events = $caldav->FindCalendar($uid);
-                if (count($events) == 1) {
-                    $href = $events[0]["href"];
-                    ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->delete_calendar_dav(): found event with href '%s', deleting", $href));
-                    // Delete event
-                    $res = $caldav->DeleteCalendar($href);
-                    if ($res) {
-                        ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->delete_calendar_dav(): event deleted");
-                    }
-                    else {
-                        ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->delete_calendar_dav(): error removing event, we will end with zombie events");
-                    }
-                    $caldav->Logoff();
-                }
-                else {
-                    ZLog::Write(LOGLEVEL_WARN, "BackendIMAP->delete_calendar_dav(): event not found, we may have zombie events");
-                }
-            }
-            else {
-                ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->delete_calendar_dav(): Error connecting with BackendCalDAV");
-            }
-        }
+    $guests = array();
+    foreach ($ical->GetPropertiesByPath("VEVENT/ATTENDEE") as $guest) {
+        $guests[] = strtolower(preg_replace('/^mailto:/i', "", $guest->Value()));
     }
+    $to = "";
+    foreach (array("to", "cc", "bcc") as $name) {
+        $to .= isset($headers[$name]) ? "," . (is_array($headers[$name]) ? implode(",", $headers[$name]) : $headers[$name]) : "";
+    }
+    preg_match_all('/[^\s<>,;"]+@[^\s<>,;"]+/', strtolower($to), $found);
+    return count($found[0]) > 0 && count(array_diff($found[0], $guests)) == 0;
 }
 
-
-function update_calendar_attendee($uid, $mailto, $status) {
-    ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->update_calendar_attendee('%s', '%s', '%s'): Updating calendar event attendee", $uid, $mailto, $status));
-    $updated = false;
-
-    if ($uid === false) {
-        ZLog::Write(LOGLEVEL_WARN, "BackendIMAP->update_calendar_attendee(): UID not found; report the full calendar object to developers");
-    }
-    else {
-        if (defined('IMAP_MEETING_USE_CALDAV') && IMAP_MEETING_USE_CALDAV) {
-            $caldav = new BackendCalDAV();
-            if ($caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
-                $events = $caldav->FindCalendar($uid);
-                if (count($events) == 1) {
-                    $href = $events[0]["href"];
-                    $etag = $events[0]["etag"];
-                    ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->update_calendar_attendee(): found event with href '%s' etag '%s'; updating", $href, $etag));
-
-                    // Get Attendee status
-                    $old_status = "";
-
-                    if (strcasecmp($old_status, $status) != 0) {
-                        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->update_calendar_attendee(): Before <%s>", $events[0]["data"]));
-                        $ical = new iCalComponent();
-                        $ical->ParseFrom($events[0]["data"]);
-                        $ical->SetCPParameterValue("VEVENT", "ATTENDEE", "PARTSTAT", strtoupper($status), $mailto);
-                        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->update_calendar_attendee(): After <%s>", $ical->Render()));
-                        $etag = $caldav->CreateUpdateCalendar($ical->Render(), $href, $etag);
-                        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->update_calendar_attendee(): Calendar updated with etag '%s'", $etag));
-                        // Update new status
-                        $updated = true;
-                    }
-
-                    $caldav->Logoff();
-                }
-                else {
-                    ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->update_calendar_attendee(): event not found or duplicated event");
-                }
-            }
-            else {
-                ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->update_calendar_attendee(): Error connecting with BackendCalDAV");
-            }
+function meeting_answer($ical, $emailaddress) {
+    foreach ($ical->GetPropertiesByPath("VEVENT/ATTENDEE") as $attendee) {
+        if (strcasecmp($attendee->Value(), "mailto:" . $emailaddress) == 0) {
+            $params = array_change_key_case($attendee->Parameters(), CASE_UPPER);
+            return isset($params["PARTSTAT"]) ? strtoupper($params["PARTSTAT"]) : "NEEDS-ACTION";
         }
     }
-
-    return $updated;
+    return false;
 }
 
 /**
@@ -167,17 +188,6 @@ function is_calendar($message) {
  * @param $is_sent_folder   boolean
  */
 function parse_meeting_calendar($part, &$output, $is_sent_folder) {
-    $connected = false;
-    if (defined('IMAP_MEETING_USE_CALDAV') && IMAP_MEETING_USE_CALDAV) {
-        $caldav = new BackendCalDAV();
-        if ($caldav->Logon(Request::GetAuthUser(), Request::GetAuthDomain(), Request::GetAuthPassword())) {
-            $connected = true;
-        }
-        else {
-            ZLog::Write(LOGLEVEL_ERROR, "BackendIMAP->parse_meeting_calendar(): Error connecting with BackendCalDAV");
-        }
-    }
-
     $ical = new iCalComponent();
     $ical->ParseFrom($part->body);
     ZLog::Write(LOGLEVEL_WBXML, sprintf("BackendIMAP->parse_meeting_calendar(): %s", $part->body));
@@ -210,12 +220,7 @@ function parse_meeting_calendar($part, &$output, $is_sent_folder) {
         switch ($method) {
             case "cancel":
                 $output->messageclass = "IPM.Schedule.Meeting.Canceled";
-                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Event canceled, removing calendar object");
-
-                // don't delete the recurring event on receiving cancelled exception
-                if (count($ical->GetPropertiesByPath("VEVENT/RECURRENCE-ID")) == 0) {
-                    delete_calendar_dav($uid);
-                }
+                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Event canceled");
                 break;
             case "declinecounter":
                 ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Declining a counter is not implemented.");
@@ -231,31 +236,24 @@ function parse_meeting_calendar($part, &$output, $is_sent_folder) {
                     $mailto = $props[$i]->Value();
                     $props_params = $props[$i]->Parameters();
                     $status = strtolower($props_params["PARTSTAT"]);
-                    if (!$is_sent_folder) {
-                        // Only evaluate received replies, not sent
-                        $res = update_calendar_attendee($uid, $mailto, $status);
-                    }
-                    else {
-                        $res = true;
-                    }
-                    if ($res) {
-                        // Only set messageclass for replies changing my calendar object
+                    {
+                        // Shows the answer on the phone. The calendar is not touched.
                         switch ($status) {
                             case "accepted":
                                 $output->messageclass = "IPM.Schedule.Meeting.Resp.Pos";
-                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Update attendee -> accepted");
+                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Attendee answered -> accepted");
                                 break;
                             case "needs-action":
                                 $output->messageclass = "IPM.Schedule.Meeting.Resp.Tent";
-                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Update attendee -> needs-action");
+                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Attendee answered -> needs-action");
                                 break;
                             case "tentative":
                                 $output->messageclass = "IPM.Schedule.Meeting.Resp.Tent";
-                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Update attendee -> tentative");
+                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Attendee answered -> tentative");
                                 break;
                             case "declined":
                                 $output->messageclass = "IPM.Schedule.Meeting.Resp.Neg";
-                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Update attendee -> declined");
+                                ZLog::Write(LOGLEVEL_DEBUG, "BackendIMAP->parse_meeting_calendar(): Attendee answered -> declined");
                                 break;
                             default:
                                 ZLog::Write(LOGLEVEL_WARN, sprintf("BackendIMAP->parse_meeting_calendar() - Unknown reply status <%s>, please report it to the developers", $status));
@@ -292,7 +290,7 @@ function parse_meeting_calendar($part, &$output, $is_sent_folder) {
     }
     $props = $ical->GetPropertiesByPath('VEVENT/UID');
     if (count($props) == 1) {
-        $output->meetingrequest->globalobjid = $props[0]->Value();
+        $output->meetingrequest->globalobjid = globalobjid_from_uid($props[0]->Value());
     }
     $props = $ical->GetPropertiesByPath('VEVENT/DTSTART');
     if (count($props) == 1) {
@@ -356,12 +354,7 @@ function parse_meeting_calendar($part, &$output, $is_sent_folder) {
         $output->meetingrequest->instancetype = 1;
     }
     elseif (count($ical->GetPropertiesByPath('VEVENT/RECURRENCE-ID')) == 1) {
-        if ($connected && count($caldav->FindCalendar($uid)) == 1) {
-            $output->meetingrequest->instancetype = 3;
-        }
-        else {
-            $output->meetingrequest->instancetype = 2;
-        }
+        $output->meetingrequest->instancetype = 2;
     }
     else {
         $output->meetingrequest->instancetype = 0;
@@ -429,9 +422,6 @@ function parse_meeting_calendar($part, &$output, $is_sent_folder) {
         }
     }
 
-    if ($connected) {
-        $caldav->Logoff();
-    }
 }
 
 

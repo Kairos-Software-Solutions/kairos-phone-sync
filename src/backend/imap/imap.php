@@ -144,6 +144,11 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         }
         else {
             ZLog::Write(LOGLEVEL_ERROR, sprintf("BackendIMAP->Logon(): can't connect as user '%s' on '%s': %s", $username, $this->server, imap_last_error()));
+            // Kairos: only a refused password is a wrong password. If the mail server is restarting or full,
+            // the phone must try again later. A 401 would make it ask the person for a new password.
+            if (stripos((string) imap_last_error(), 'authentication failed') === false) {
+                throw new ServiceUnavailableException("The mail server can't be reached right now");
+            }
             return false;
         }
     }
@@ -205,6 +210,11 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
 
             ZLog::Write(LOGLEVEL_WBXML, $logWbxmlMime);
             unset($logWbxmlMime);
+        }
+
+        if (calendar_answers_for_phone($sm->mime, $this->GetUserDetails($this->username)['emailaddress'])) {
+            ZLog::Write(LOGLEVEL_INFO, "BackendIMAP->SendMail(): The calendar has answered this invitation, so the phone's copy is not sent");
+            return true;
         }
 
         $sourceMessage = $sourceMail = false;
@@ -708,6 +718,16 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
         }
 
         return $this->changessinkinit;
+    }
+
+    /**
+     * Whether ChangesSink() returns as soon as mail arrives (an IMAP IDLE connection is open).
+     *
+     * @access public
+     * @return boolean
+     */
+    public function HasLiveChangesSink() {
+        return $this->changessinkinit && $this->idleSink instanceof ImapIdleSink;
     }
 
     /**
@@ -2075,25 +2095,18 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
             throw new StatusException("BackendIMAP->MeetingResponse(): Error, no calendar part modified", SYNC_ITEMOPERATIONSSTATUS_INVALIDATT);
         }
 
-        $uuid_calendar = "";
-        switch($response) {
-            case 1: // ACCEPTED
-            case 2: // TENTATIVE
-                $uuid_calendar = create_calendar_dav($body_part);
-                break;
-            case 3: // DECLINED
-                // Do nothing
-                break;
+        // METHOD belongs in the email, not in a stored event.
+        $ical = new iCalComponent();
+        $ical->ParseFrom($body_part);
+        $props = $ical->GetPropertiesByPath("VEVENT/UID");
+        $uid = count($props) > 0 ? $props[0]->Value() : false;
+        $data = preg_replace('/^METHOD:.*\r?\n/mi', '', $body_part);
+        $partstat = array(1 => "ACCEPTED", 2 => "TENTATIVE", 3 => "DECLINED")[$response];
+        if (!save_answered_meeting($data, $uid, $this->GetUserDetails($this->username)['emailaddress'], $partstat)) {
+            throw new StatusException("BackendIMAP->MeetingResponse(): Error, the calendar did not save the answer", SYNC_MEETRESPSTATUS_SERVERERROR);
         }
-
-        // We don't need to send a reply, because the client will do it
-
-        // Remove message: answered invitation
-            // Roundcube client doesn't remove the original message, but Zarafa backend does
-        $s1 = @imap_delete ($this->mbox, $requestid, FT_UID);
-        $s11 = @imap_setflag_full($this->mbox, $requestid, "\\Deleted", FT_UID);
-        $s2 = @imap_expunge($this->mbox);
-        ZLog::Write(LOGLEVEL_DEBUG, sprintf("BackendIMAP->MeetingResponse('%s','%s'): removing message result: s-delete: '%s' s-expunge: '%s' setflag: '%s'", $folderid, $requestid, $s1, $s2, $s11));
+        // The invitation email stays where it is.
+        $uuid_calendar = $uid;
 
         return $uuid_calendar;
     }

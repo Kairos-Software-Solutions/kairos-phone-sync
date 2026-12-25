@@ -69,6 +69,9 @@ class BackendCalDAV extends BackendDiff {
         }
         else {
             ZLog::Write(LOGLEVEL_WARN, sprintf("BackendCalDAV->Logon(): User '%s' is not authenticated on CalDAV '%s'", $username, $url));
+            if ($this->_caldav->GetHttpResponseCode() != 401) {
+                throw new ServiceUnavailableException("The calendar server can't be reached right now");
+            }
         }
 
         return $connected;
@@ -139,8 +142,11 @@ class BackendCalDAV extends BackendDiff {
                 $folderid = array_pop($fpath);
                 $id = "C" . $folderid;
                 $folders[] = $this->StatFolder($id);
-                $id = "T" . $folderid;
-                $folders[] = $this->StatFolder($id);
+                // Kairos: tasks can be turned off.
+                if (!defined('CALDAV_TASKS') || CALDAV_TASKS) {
+                    $id = "T" . $folderid;
+                    $folders[] = $this->StatFolder($id);
+                }
             }
         }
         return $folders;
@@ -311,6 +317,9 @@ class BackendCalDAV extends BackendDiff {
         $url = $this->_caldav_path . substr($folderid, 1) . "/" . $id;
 
         $data = $this->_ParseASToVCalendar($message, $folderid, substr($id, 0, strlen($id) - 4));
+        if ($etag != "*") {
+            $data = $this->_KeepGuestAnswers($data, $folderid, $id);
+        }
 
         $etag_new = $this->CreateUpdateCalendar($data, $url, $etag);
 
@@ -321,6 +330,51 @@ class BackendCalDAV extends BackendDiff {
         $this->_collection[$id] = $item;
 
         return $this->StatMessage($folderid, $id);
+    }
+
+    /**
+     * Kairos: phones don't send the guests' answers back with an edit. Without this, changing a title
+     * marks everyone as not answered. A new time still asks everyone again.
+     */
+    private function _KeepGuestAnswers($data, $folderid, $id) {
+        $path = $this->_caldav_path . substr($folderid, 1) . "/";
+        $stored = $this->_caldav->CalendarMultiget(array($path . $id), $path);
+        if (empty($stored[$path . $id])) {
+            return $data;
+        }
+        $old = new iCalComponent($stored[$path . $id]);
+        $new = new iCalComponent($data);
+        $times = function($event) {
+            $utc = function($name) use ($event) {
+                $value = $event->GetPValue($name);
+                return $value ? TimezoneUtil::MakeUTCDate($value, TimezoneUtil::GetPhpSupportedTimezone($event->GetPParamValue($name, "TZID"))) : "";
+            };
+            return $utc("DTSTART") . "/" . $utc("DTEND") . "/" . preg_replace('/;INTERVAL=1(?=;|$)/', "", $event->GetPValue("RRULE") ?: "");
+        };
+        $day = function($event) {
+            $value = $event->GetPValue("RECURRENCE-ID");
+            return $value ? TimezoneUtil::MakeUTCDate($value, TimezoneUtil::GetPhpSupportedTimezone($event->GetPParamValue("RECURRENCE-ID", "TZID"))) : "series";
+        };
+        $answers = array();
+        foreach ($old->GetComponents("VEVENT") as $event) {
+            foreach ($event->GetProperties("ATTENDEE") as $guest) {
+                if ($guest->GetParameterValue("PARTSTAT")) {
+                    $answers[$day($event)][$times($event)][strtolower($guest->Value())] = $guest->GetParameterValue("PARTSTAT");
+                }
+            }
+        }
+        $events = $new->GetComponents("VEVENT");
+        foreach ($events as $event) {
+            foreach ($event->GetProperties("ATTENDEE") as $guest) {
+                $who = strtolower($guest->Value());
+                if (in_array($guest->GetParameterValue("PARTSTAT"), array(null, "NEEDS-ACTION")) && isset($answers[$day($event)][$times($event)][$who])) {
+                    $guest->SetParameterValue("PARTSTAT", $answers[$day($event)][$times($event)][$who]);
+                    unset($event->rendered);
+                }
+            }
+        }
+        $new->SetComponents($events, "VEVENT");
+        return $new->Render();
     }
 
     /**
@@ -404,6 +458,10 @@ class BackendCalDAV extends BackendDiff {
             $url = sprintf("%s%s/%s-%s.ics", $this->_caldav_path, CALDAV_PERSONAL, gmdate("Ymd\THis\Z"), hash("md5", microtime()));
             $etag = "*";
         }
+        elseif (strpos($url, "/") === false) {
+            // Kairos: FindCalendar gives the file name only, so the folder has to go in front.
+            $url = sprintf("%s%s/%s", $this->_caldav_path, CALDAV_PERSONAL, rawurlencode($url));
+        }
 
         return $this->_caldav->DoPUTRequest($url, $data, $etag);
     }
@@ -428,11 +486,20 @@ class BackendCalDAV extends BackendDiff {
      * @return array
      */
     public function FindCalendar($uid) {
-        $filter = sprintf("<C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"UID\"><C:text-match>%s</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:filter>", $uid);
+        $filter = sprintf("<C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"UID\"><C:text-match>%s</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:filter>", htmlspecialchars($uid, ENT_XML1 | ENT_QUOTES));
 
         $events = $this->_caldav->DoCalendarQuery($filter, sprintf("%s%s", $this->_caldav_path, CALDAV_PERSONAL));
 
-        return $events;
+        // Kairos: the server matches part of an id, so keep only the exact one.
+        $found = array();
+        foreach (is_array($events) ? $events : array() as $event) {
+            $ical = new iCalComponent();
+            $ical->ParseFrom($event["data"]);
+            $props = $ical->GetPropertiesByPath("VEVENT/UID");
+            if (count($props) > 0 && $props[0]->Value() === $uid)
+                $found[] = $event;
+        }
+        return $found;
     }
 
     /**
@@ -455,7 +522,9 @@ class BackendCalDAV extends BackendDiff {
      * @return string       AS version constant
      */
     public function GetSupportedASVersion() {
-        return ZPush::ASV_161;
+        // Kairos: from 16.0 phones send one changed day of a repeating event on its own, which this
+        // backend can't save. In 14.1 the whole series comes together.
+        return ZPush::ASV_141;
     }
 
     /**
@@ -905,7 +974,8 @@ class BackendCalDAV extends BackendDiff {
                     foreach($exceptionDateTimes as $exceptionDateTime) {
                         $exception = new SyncAppointmentException();
                         $exception->deleted = "1";
-                        $exception->exceptionstarttime = TimezoneUtil::MakeUTCDate($exceptionDateTime);
+                        // Kairos: a deleted day carries its own time zone
+                        $exception->exceptionstarttime = TimezoneUtil::MakeUTCDate($exceptionDateTime, TimezoneUtil::GetPhpSupportedTimezone($property->GetParameterValue("TZID")));
                         $message->exceptions[] = $exception;
                     }
                     break;
@@ -1286,7 +1356,7 @@ class BackendCalDAV extends BackendDiff {
             $vevent->AddProperty("X-MICROSOFT-CDO-ALLDAYEVENT", "TRUE");
         }
         if (isset($data->recurrence)) {
-            $vevent->AddProperty("RRULE", $this->_GenerateRecurrence($data->recurrence, $data->alldayevent == 1));
+            $vevent->AddProperty("RRULE", $this->_GenerateRecurrence($data->recurrence, $data->alldayevent == 1, isset($data->starttime) ? $data->starttime : false, $tzid));
         }
         if (isset($data->sensitivity)) {
             switch ($data->sensitivity) {
@@ -1470,7 +1540,7 @@ class BackendCalDAV extends BackendDiff {
      * @param string $rec
      * @param boolean $allday
      */
-    private function _GenerateRecurrence($rec, $allday) {
+    private function _GenerateRecurrence($rec, $allday, $starttime = false, $tzid = "Z") {
         $rrule = array();
         if (isset($rec->type)) {
             $freq = "";
@@ -1496,7 +1566,15 @@ class BackendCalDAV extends BackendDiff {
                 $rrule[] = "UNTIL=" . gmdate("Ymd", $rec->until);
             }
             else {
-                $rrule[] = "UNTIL=" . gmdate("Ymd\THis\Z", $rec->until);
+                $until = $rec->until;
+                if ($starttime !== false && gmdate("His", $until) == "000000") {
+                    // Kairos: Android sends only the last date, as midnight UTC, which cuts off that day.
+                    $last = new DateTime("@" . $starttime);
+                    $last->setTimezone(new DateTimeZone($tzid));
+                    $last->setDate(gmdate("Y", $until), gmdate("n", $until), gmdate("j", $until));
+                    $until = $last->getTimestamp();
+                }
+                $rrule[] = "UNTIL=" . gmdate("Ymd\THis\Z", $until);
             }
         }
         if (isset($rec->occurrences)) {

@@ -464,8 +464,26 @@ class BackendCombined extends Backend implements ISearchProvider {
 
             // If nothing changed, wait until timeout
             if (empty($notifications)) {
-                while ($stopat > time()) {
-                    sleep(1);
+                // Spend the wait on a backend that is told about changes as they happen
+                // (IMAP IDLE), so new mail ends it at once instead of after the timeout.
+                $live = false;
+                foreach ($this->backends as $i => $b) {
+                    if (method_exists($b, 'HasLiveChangesSink') && $b->HasLiveChangesSink()) {
+                        $live = $i;
+                        break;
+                    }
+                }
+                while (empty($notifications) && $stopat > time()) {
+                    if ($live === false) {
+                        sleep(1);
+                        continue;
+                    }
+                    foreach ($this->backends[$live]->ChangesSink($stopat - time()) as $folderid) {
+                        $notifications[] = $live . $this->config['delimiter'] . $folderid;
+                    }
+                    if (!$this->backends[$live]->HasLiveChangesSink()) {
+                        $live = false;
+                    }
                 }
             }
         }
