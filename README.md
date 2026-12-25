@@ -38,10 +38,12 @@ that does HTTPS and lets a request wait for 30 minutes.
 | `CALENDAR_SERVER` | Where the calendars are, such as `https://calendar.example.com/dav/calendars`. A person's own are under `/address/`. Needed |
 | `CALENDAR_NAME` | The name of the main calendar. `default` |
 | `MAIL_READ_PORT`, `MAIL_SEND_PORT` | `993` and `465`, always with TLS |
-| `CLIENT_ADDRESS_HEADER` | The header in which the proxy says who is connecting, such as `X-Real-IP` |
+| `CLIENT_ADDRESS_HEADER` | The header in which the proxy says who is connecting, such as `X-Real-IP`. The calendar server gets the same header |
 | `TIME_ZONE` | `UTC` |
 
-People sign in with their address and password, which must be the same for both servers. Every mailbox
+People sign in with their address and password, which must be the same for both servers. The calendar
+server is asked first, so it is the place to slow down guessing: phones are told to wait when it
+answers 503. Every mailbox
 needs the folders Sent, Drafts and Trash.
 
 `/state` holds what each phone already has. If you restore the calendars from a backup, empty it, or

@@ -293,6 +293,10 @@ class CalDAVClient {
 			$cleanhead = str_replace(array("\r", "\n", "\0"), '', $head);
 			$headers[$ii] = $cleanhead;
 		}
+		// Kairos: the calendar server counts wrong passwords by where the phone is.
+		if (USE_CUSTOM_REMOTE_IP_HEADER) {
+			$headers['client'] = USE_CUSTOM_REMOTE_IP_HEADER . ': ' . Request::GetRemoteAddr();
+		}
 		curl_setopt($this->curl, CURLOPT_HTTPHEADER, $headers);
 
 		/* check SSL verify setting and apply to curl */

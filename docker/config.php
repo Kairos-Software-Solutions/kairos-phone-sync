@@ -122,17 +122,19 @@ define('CALDAV_TASKS', false);
 class BackendCombinedConfig {
     public static function GetBackendCombinedConfig() {
         // Everything is mail unless it is a calendar. There is nowhere to keep contacts, tasks or notes.
+        // The calendar comes first because the password is checked in this order, and the calendar
+        // server is what slows down guessing.
         $folders = array_fill_keys(array(
+            SYNC_FOLDER_TYPE_APPOINTMENT, SYNC_FOLDER_TYPE_USER_APPOINTMENT, SYNC_FOLDER_TYPE_TASK, SYNC_FOLDER_TYPE_USER_TASK,
+            SYNC_FOLDER_TYPE_NOTE, SYNC_FOLDER_TYPE_USER_NOTE, SYNC_FOLDER_TYPE_JOURNAL, SYNC_FOLDER_TYPE_USER_JOURNAL,
+        ), 'c') + array_fill_keys(array(
             SYNC_FOLDER_TYPE_INBOX, SYNC_FOLDER_TYPE_DRAFTS, SYNC_FOLDER_TYPE_WASTEBASKET, SYNC_FOLDER_TYPE_SENTMAIL,
             SYNC_FOLDER_TYPE_OUTBOX, SYNC_FOLDER_TYPE_OTHER, SYNC_FOLDER_TYPE_USER_MAIL, SYNC_FOLDER_TYPE_UNKNOWN,
             SYNC_FOLDER_TYPE_CONTACT, SYNC_FOLDER_TYPE_USER_CONTACT,
-        ), 'm') + array_fill_keys(array(
-            SYNC_FOLDER_TYPE_APPOINTMENT, SYNC_FOLDER_TYPE_USER_APPOINTMENT, SYNC_FOLDER_TYPE_TASK, SYNC_FOLDER_TYPE_USER_TASK,
-            SYNC_FOLDER_TYPE_NOTE, SYNC_FOLDER_TYPE_USER_NOTE, SYNC_FOLDER_TYPE_JOURNAL, SYNC_FOLDER_TYPE_USER_JOURNAL,
-        ), 'c');
+        ), 'm');
 
         return array(
-            'backends' => array('m' => array('name' => 'BackendIMAP'), 'c' => array('name' => 'BackendCalDAV')),
+            'backends' => array('c' => array('name' => 'BackendCalDAV'), 'm' => array('name' => 'BackendIMAP')),
             'delimiter' => '/',
             'folderbackend' => $folders,
             'rootcreatefolderbackend' => 'm',
