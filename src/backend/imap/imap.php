@@ -1097,7 +1097,10 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
 
         $messages = array();
         $search = array();
-        $this->imap_reopen_folder($imapid, true);
+        // Kairos: a folder that can't be opened isn't an empty one. The phone asks for the folders again.
+        if (!$this->imap_reopen_folder($imapid, true)) {
+            throw new StatusException("BackendIMAP->GetMessageList(): the folder can't be opened", SYNC_STATUS_FOLDERHIERARCHYCHANGED);
+        }
 
         if ($cutoffdate > 0) {
             // IMAP SINCE search criteria
@@ -3160,11 +3163,13 @@ class BackendIMAP extends BackendDiff implements ISearchProvider {
     private function get_folder_list() {
         $folders = array();
         $list = @imap_getmailboxes($this->mbox, $this->server, "*");
-        if (is_array($list)) {
-            $list = array_reverse($list);
-            foreach ($list as $l) {
-                $folders[] = $l->name;
-            }
+        // Kairos: every mailbox has folders. Without a list, the phone would remove all its mail.
+        if (!is_array($list) || count($list) == 0) {
+            throw new ServiceUnavailableException("The mail server gave no list of folders");
+        }
+        $list = array_reverse($list);
+        foreach ($list as $l) {
+            $folders[] = $l->name;
         }
 
         return $folders;

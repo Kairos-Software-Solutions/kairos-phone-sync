@@ -99,6 +99,9 @@ class CalDAVClient {
 
 	private $synctoken = array();
 
+	// Kairos: false while the password is checked, which looks at the answer itself.
+	private $answerNeeded = true;
+
 	/**
 	 * Constructor, initialises the class
 	 *
@@ -149,7 +152,9 @@ class CalDAVClient {
 	public function CheckConnection() {
 		// Kairos: OPTIONS is answered without looking at the password, and 401 is a wrong one.
 		$this->SetDepth(0);
+		$this->answerNeeded = false;
 		$result = $this->DoRequest($this->url, 'PROPFIND');
+		$this->answerNeeded = true;
 
 		switch ($this->httpResponseCode) {
 			case 200:
@@ -321,8 +326,23 @@ class CalDAVClient {
 		$this->httpResponseBody		= substr($response, $header_size);
 
 		$this->headers = array();  // reset the headers array for our next request
+		// Kairos: without an answer there is nothing to tell the phone. It would take an empty list
+		// for "all of it was deleted", and a failed save for a saved one. With this it tries again later.
+		if ($this->answerNeeded && in_array($this->httpResponseCode, array(0, 401, 429, 502, 503, 504))) {
+			throw new ServiceUnavailableException(sprintf("The calendar server can't be reached right now (%d)", $this->httpResponseCode));
+		}
 		$this->ParseResponse($this->httpResponseBody);
 		return $response;
+	}
+
+
+	/**
+	 * Kairos: any other answer than a list isn't an empty list.
+	 */
+	private function NeedList() {
+		if ($this->httpResponseCode != 207) {
+			throw new ServiceUnavailableException(sprintf("The calendar server answered %d instead of a list", $this->httpResponseCode));
+		}
 	}
 
 
@@ -382,13 +402,17 @@ class CalDAVClient {
 	 * @param string $icalendar The iCalendar resource to send to the server
 	 * @param string $etag The etag of an existing resource to be overwritten, or '*' for a new resource.
 	 *
-	 * @return string The content of the response from the server
+	 * @return string|false|null The new etag, or false when the server refused
 	 */
 	function DoPUTRequest( $url, $icalendar, $etag = null ) {
 		if ( $etag != null ) {
 		  $this->SetMatch( ($etag != '*'), $etag );
 		}
 		$this->DoRequest($url, "PUT", $icalendar, 'text/calendar; charset="utf-8"');
+		// Kairos: a refused save isn't a save.
+		if ($this->httpResponseCode < 200 || $this->httpResponseCode > 299) {
+			return false;
+		}
 
 		$etag = null;
 		if ( preg_match( '{^ETag:\s+"([^"]*)"\s*$}im', $this->httpResponseHeaders, $matches ) ) {
@@ -441,6 +465,7 @@ class CalDAVClient {
 		}
 
 		$this->DoRequest($url, "PROPFIND", $xml->Render('propfind',$prop), "text/xml");
+		$this->NeedList();
 		return $this->xmlResponse;
 	}
 
@@ -781,7 +806,9 @@ EOXML;
 		} else {
 			foreach( $event_hrefs AS $k => $href ) {
 				$this->DoGETRequest($href);
-				$events[$href] = $this->httpResponseBody;
+				if ( $this->httpResponseCode == 200 ) {
+					$events[$href] = $this->httpResponseBody;
+				}
 			}
 		}
 
@@ -829,6 +856,7 @@ EOXML;
 
         $this->SetDepth(1);
 		$this->DoRequest($this->calendar_url, "REPORT", $body, "text/xml");
+		$this->NeedList();
 
 		$report = array();
 		foreach( $this->xmlnodes as $k => $v ) {
@@ -1055,6 +1083,7 @@ EOXML;
 
 		$this->SetDepth(1);
 		$this->DoRequest($this->calendar_url, "REPORT", $body, "text/xml");
+		$this->NeedList();
 
 		$report = array();
 		foreach ($this->xmlnodes as $k => $v) {

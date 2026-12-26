@@ -322,6 +322,10 @@ class BackendCalDAV extends BackendDiff {
         }
 
         $etag_new = $this->CreateUpdateCalendar($data, $url, $etag);
+        // Kairos: tell the phone when it wasn't saved.
+        if ($etag_new === false) {
+            return false;
+        }
 
         $item = array();
         $item['href'] = $id;
@@ -602,7 +606,17 @@ class BackendCalDAV extends BackendDiff {
             $changed = false;
 
             $url = $this->_caldav_path . substr($k, 1) . "/";
-            $response = $this->_caldav->GetSync($url, false, CALDAV_SUPPORTS_SYNC);
+            try {
+                $response = $this->_caldav->GetSync($url, false, CALDAV_SUPPORTS_SYNC);
+            }
+            catch (ServiceUnavailableException $e) {
+                // Kairos: a short stop shouldn't end the wait, or mail stops arriving at once too. What
+                // changed meanwhile shows at the next look. A password that no longer works does end it.
+                if (!in_array($this->_caldav->GetHttpResponseCode(), array(0, 429, 502, 503, 504))) {
+                    throw $e;
+                }
+                continue;
+            }
 
             if (CALDAV_SUPPORTS_SYNC) {
                 if (count($response) > 0) {
